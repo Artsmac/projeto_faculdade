@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Usuários e Permissões - StockFlow{% endblock %}
+{% block page_title %}Gestão de Usuários{% endblock %}
+{% block page_subtitle %}Cadastro de operadores e definição de perfis de acesso ao sistema{% endblock %}
+
+{% block content %}
+    <div style="display: grid; grid-template-columns: 1fr 1.4fr; gap: 20px; align-items: start;">
+        
+        <!-- Formulário de Novo Usuário -->
+        <div class="card">
+            <div class="card-title">Novo Operador</div>
+            <div class="card-sub">Cadastre estoquistas, vendedores ou gerentes</div>
+
+            <form method="post">
+                <div class="form-group">
+                    <label for="nome">Nome Completo *</label>
+                    <input type="text" id="nome" name="nome" placeholder="Ex: Ana Paula Costa" required>
+                </div>
+
+                <div class="form-group">
+                    <label for="email">E-mail Corporativo *</label>
+                    <input type="email" id="email" name="email" placeholder="ana.costa@empresa.com.br" required>
+                </div>
+
+                <div class="form-group">
+                    <label for="perfil_acesso">Perfil de Acesso *</label>
+                    <select id="perfil_acesso" name="perfil_acesso" required>
+                        <option value="Estoquista">Estoquista (Entradas e Saídas)</option>
+                        <option value="Vendedor">Vendedor (Apenas Consulta)</option>
+                        <option value="Gerente">Gerente (Acesso Total e Auditoria)</option>
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label for="senha">Senha Inicial *</label>
+                    <input type="password" id="senha" name="senha" placeholder="Mínimo 4 caracteres" required>
+                </div>
+
+                <button type="submit" class="btn btn-primary btn-block">Cadastrar Usuário</button>
+            </form>
+        </div>
+
+        <!-- Lista de Usuários Cadastrados -->
+        <div class="card">
+            <div class="card-title">Operadores Cadastrados</div>
+            <div class="card-sub">Usuários ativos com acesso ao StockFlow</div>
+
+            <table>
+                <thead>
+                    <tr>
+                        <th>Nome</th>
+                        <th>E-mail</th>
+                        <th>Perfil</th>
+                        <th>Ação</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for u in usuarios %}
+                        <tr>
+                            <td><strong>{{ u.nome }}</strong></td>
+                            <td>{{ u.email }}</td>
+                            <td>{{ u.perfil_acesso }}</td>
+                            <td>
+                                {% if u.id_usuario != session.get('id_usuario') %}
+                                    <form method="post" action="{{ url_for('usuario_excluir', id_usuario=u.id_usuario) }}" style="margin: 0;" onsubmit="return confirm('Deseja remover este usuário?');">
+                                        <button type="submit" class="btn btn-outline" style="padding: 4px 10px; font-size: 12px; color: #b91c1c; border-color: #fecaca;">Excluir</button>
+                                    </form>
+                                {% else %}
+                                    <span style="font-size: 12px; color: #64748b;">(Você)</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+    </div>
+{% endblock %}

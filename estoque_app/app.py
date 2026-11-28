@@ -1,7 +1,7 @@
 from decimal import Decimal, InvalidOperation
 from functools import wraps
 from flask import Flask, flash, redirect, render_template, request, session, url_for
-from werkzeug.security import check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 from config import SECRET_KEY
 from db import consultar, executar
 
@@ -563,6 +563,57 @@ def dashboard():
         cat_valores=cat_valores,
         mais_movimentados=mais_movimentados,
     )
+
+# -- gestão de usuários (restrito ao Gerente)
+
+@app.route("/usuarios", methods=["GET", "POST"])
+@perfil_requerido("GERENTE")
+def usuarios():
+    if request.method == "POST":
+        nome = request.form.get("nome", "").strip()
+        email = request.form.get("email", "").strip().lower()
+        senha = request.form.get("senha", "")
+        perfil = request.form.get("perfil_acesso", "").strip()
+
+        if not nome or not email or not senha or perfil not in ("Estoquista", "Vendedor", "Gerente"):
+            flash("Preencha todos os campos e selecione um perfil válido.")
+        elif len(senha) < 4:
+            flash("A senha deve ter pelo menos 4 caracteres.")
+        else:
+            existente = consultar("SELECT id_usuario FROM tb_usuarios WHERE email = %s", (email,))
+            if existente:
+                flash("Já existe um usuário cadastrado com este e-mail.")
+            else:
+                senha_hash = generate_password_hash(senha)
+                executar(
+                    """
+                    INSERT INTO tb_usuarios (nome, email, senha, perfil_acesso)
+                    VALUES (%s, %s, %s, %s)
+                    """,
+                    (nome, email, senha_hash, perfil),
+                )
+                flash(f"Usuário {nome} ({perfil}) cadastrado com sucesso!")
+                return redirect(url_for("usuarios"))
+
+    lista_usuarios = consultar(
+        "SELECT id_usuario, nome, email, perfil_acesso FROM tb_usuarios ORDER BY nome ASC"
+    )
+    return render_template("usuarios.html", usuarios=lista_usuarios)
+
+
+@app.route("/usuarios/excluir/<int:id_usuario>", methods=["POST"])
+@perfil_requerido("GERENTE")
+def usuario_excluir(id_usuario):
+    if id_usuario == session.get("id_usuario"):
+        flash("Você não pode excluir o próprio usuário que está logado no momento.")
+        return redirect(url_for("usuarios"))
+
+    try:
+        executar("DELETE FROM tb_usuarios WHERE id_usuario = %s", (id_usuario,))
+        flash("Usuário removido com sucesso.")
+    except Exception:
+        flash("Não é possível excluir este usuário porque ele já possui movimentações registradas no histórico.")
+    return redirect(url_for("usuarios"))
 
 if __name__ == "__main__":
     app.run(debug=True)

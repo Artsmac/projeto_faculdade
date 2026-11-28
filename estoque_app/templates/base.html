@@ -237,6 +237,11 @@
                             Área Gerencial
                         </a>
                     </li>
+                    <li>
+                        <a href="{{url_for('usuarios')}} " class="nav-link {%if request.endpoint == 'usuarios' %}active{%endif%}">
+                            Usuários
+                        </a>
+                    </li>
                 {% endif %}
             </ul>
         </div>
