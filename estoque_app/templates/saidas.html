@@ -1,13 +1,13 @@
 {% extends "base.html" %}
 {% block title %}Saídas de Estoque - StockFlow{% endblock %}
 {% block page_title %}Saídas de Estoque{% endblock %}
-{% block page_subtitle %}Baixas por vendas, consumo interno e perdas com trava de estoque negativo (RF03 / RN01){% endblock %}
+{% block page_subtitle %}Baixas automáticas por ordem de validade (PVPS) com trava de estoque negativo (RN01 / RN02){% endblock %}
 
 {% block content %}
     <div class="grid-2">
         <div class="card">
             <div class="card-title">Nova Baixa de Estoque</div>
-            <div class="card-sub">Subtrai com verificação obrigatória de saldo (RN01)</div>
+            <div class="card-sub">Desconta automaticamente o lote mais próximo do vencimento</div>
 
             <form method="post">
                 <div class="form-group">
@@ -35,13 +35,14 @@
 
         <div class="card">
             <div class="card-title">Histórico de Saídas</div>
-            <div class="card-sub">Últimas baixas registradas ({{ historico|length }})</div>
+            <div class="card-sub">Últimas movimentações registradas ({{ historico|length }})</div>
             <div class="table-wrap">
                 <table>
                     <thead>
                         <tr>
                             <th>Data/Hora</th>
                             <th>Produto</th>
+                            <th>Lote Baixado</th>
                             <th>Qtd.</th>
                             <th>Motivo</th>
                             <th>Usuário</th>
@@ -52,13 +53,23 @@
                             <tr>
                                 <td>{{ item.data_hora }}</td>
                                 <td><strong>{{ item.produto }}</strong></td>
+                                <td>
+                                    {% if item.numero_lote %}
+                                        <span class="badge badge-info">{{ item.numero_lote }}</span>
+                                        {% if item.validade_lote %}
+                                            <br><small style="color: var(--text-muted);">Val: {{ item.validade_lote }}</small>
+                                        {% endif %}
+                                    {% else %}
+                                        -
+                                    {% endif %}
+                                </td>
                                 <td><span class="badge badge-danger">-{{ item.quantidade }} {{ item.unidade_medida }}</span></td>
                                 <td>{{ item.motivo }}</td>
                                 <td>{{ item.usuario }}</td>
                             </tr>
                         {% else %}
                             <tr>
-                                <td colspan="5" style="text-align: center; color: var(--text-muted);">Nenhuma saída registrada ainda.</td>
+                                <td colspan="6" style="text-align: center; color: var(--text-muted);">Nenhuma saída registrada ainda.</td>
                             </tr>
                         {% endfor %}
                     </tbody>

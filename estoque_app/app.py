@@ -69,7 +69,7 @@ def logout():
     return redirect(url_for("login"))
 
 
-# -- produtos (RF01 e RF05)
+# -- consulta rápida com lotes e validades (RF05 / RN02 - PVPS)
 
 @app.route("/produtos")
 @login_requerido
@@ -78,6 +78,7 @@ def produtos():
     lista = consultar(
         """
         SELECT
+            id_produto,
             sku,
             nome,
             categoria,
@@ -97,6 +98,32 @@ def produtos():
         """,
         (f"%{q}%", f"%{q}%"),
     )
+
+    lotes_ativos = consultar(
+        """
+        SELECT
+            id_lote,
+            id_produto,
+            numero_lote,
+            data_validade,
+            quantidade_disponivel,
+            DATEDIFF(data_validade, CURDATE()) AS dias_restantes
+        FROM tb_lotes
+        WHERE quantidade_disponivel > 0
+        ORDER BY
+            CASE WHEN data_validade IS NULL THEN 1 ELSE 0 END ASC,
+            data_validade ASC,
+            id_lote ASC
+        """
+    )
+
+    lotes_por_produto = {}
+    for lote in lotes_ativos:
+        lotes_por_produto.setdefault(lote["id_produto"], []).append(lote)
+
+    for produto in lista:
+        produto["lotes"] = lotes_por_produto.get(produto["id_produto"], [])
+
     return render_template("produtos.html", produtos=lista, q=q)
 
 
@@ -108,59 +135,44 @@ def produto_novo():
         dados = request.form
         erros = []
 
-        sku = dados.get("sku", "").strip()
-        if not sku:
-            erros.append("Informe o código SKU do produto.")
-        else:
-            existente = consultar(
-                "SELECT id_produto FROM tb_produtos WHERE sku = %s",
-                (sku,),
-            )
-            if existente:
-                erros.append("Já existe um produto cadastrado com este SKU.")
-
+        sku = dados.get("sku", "").strip().upper()
         nome = dados.get("nome", "").strip()
+        categoria = dados.get("categoria", "").strip() or "Mercearia"
+        localizacao = dados.get("localizacao", "").strip() or "Corredor A"
+        unidade_medida = dados.get("unidade_medida", "").strip() or "un"
+        data_validade = dados.get("data_validade", "").strip() or None
+
+        if not sku:
+            erros.append("Informe o código SKU.")
         if not nome:
             erros.append("Informe o nome do produto.")
 
-        categoria = dados.get("categoria", "").strip() or None
-        localizacao = dados.get("localizacao", "").strip() or None
-        unidade_medida = dados.get("unidade_medida", "un").strip() or "un"
-        data_validade = dados.get("data_validade", "").strip() or None
-
         try:
-            preco_custo = Decimal(dados.get("preco_custo", "").replace(",", "."))
-            if preco_custo < 0:
-                erros.append("O preço de custo não pode ser negativo.")
+            preco_custo = Decimal(dados.get("preco_custo", "0").replace(",", "."))
+            preco_venda = Decimal(dados.get("preco_venda", "0").replace(",", "."))
+            if preco_custo < 0 or preco_venda < 0:
+                erros.append("Os preços não podem ser negativos.")
         except InvalidOperation:
-            erros.append("Preço de custo inválido.")
+            erros.append("Preço inválido.")
 
         try:
-            preco_venda = Decimal(dados.get("preco_venda", "").replace(",", "."))
-            if preco_venda < 0:
-                erros.append("O preço de venda não pode ser negativo.")
-        except InvalidOperation:
-            erros.append("Preço de venda inválido.")
-
-        try:
-            estoque_atual = int(dados.get("estoque_atual", "0"))
-            if estoque_atual < 0:
-                erros.append("O estoque inicial não pode ser negativo.")
-        except ValueError:
-            erros.append("Estoque inicial inválido.")
-
-        try:
+            estoque_inicial = int(dados.get("estoque_inicial", "0"))
             estoque_minimo = int(dados.get("estoque_minimo", "0"))
-            if estoque_minimo < 0:
-                erros.append("O estoque mínimo não pode ser negativo.")
+            if estoque_inicial < 0 or estoque_minimo < 0:
+                erros.append("As quantidades não podem ser negativas.")
         except ValueError:
-            erros.append("Estoque mínimo inválido.")
+            erros.append("Quantidade inválida.")
+
+        if not erros:
+            existe = consultar("SELECT id_produto FROM tb_produtos WHERE sku = %s", (sku,))
+            if existe:
+                erros.append(f"Já existe um produto cadastrado com o SKU {sku}.")
 
         if erros:
             for erro in erros:
                 flash(erro)
         else:
-            executar(
+            id_produto = executar(
                 """
                 INSERT INTO tb_produtos
                 (sku, nome, categoria, localizacao, unidade_medida,
@@ -175,47 +187,76 @@ def produto_novo():
                     unidade_medida,
                     preco_custo,
                     preco_venda,
-                    estoque_atual,
+                    estoque_inicial,
                     estoque_minimo,
                     data_validade,
                 ),
             )
+            if estoque_inicial > 0:
+                executar(
+                    """
+                    INSERT INTO tb_lotes
+                    (id_produto, numero_lote, data_validade, quantidade_inicial, quantidade_disponivel)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
+                    (id_produto, "LOTE-INICIAL", data_validade, estoque_inicial, estoque_inicial),
+                )
             flash("Produto cadastrado com sucesso.")
             return redirect(url_for("produtos"))
 
     return render_template("produto_form.html", dados=dados)
 
 
-# -- entradas e saídas (RF02, RF03 e RN01)
+# -- entradas de estoque com cadastro de lote e validade (RF02)
 
 @app.route("/entradas", methods=["GET", "POST"])
 @perfil_requerido("ESTOQUISTA", "GERENTE")
 def entradas():
     if request.method == "POST":
         id_produto = request.form.get("id_produto", "").strip()
-        numero_lote_nf = request.form.get("numero_lote_nf", "").strip() or None
-        motivo = request.form.get("motivo", "").strip() or "Compra / Reposição"
+        numero_lote = request.form.get("numero_lote_nf", "").strip()
+        data_validade = request.form.get("data_validade", "").strip() or None
+        motivo = request.form.get("motivo", "").strip() or "Compra / Recebimento"
 
         try:
             quantidade = int(request.form.get("quantidade", "0"))
         except ValueError:
             quantidade = 0
 
-        if not id_produto or quantidade <= 0:
-            flash("Selecione um produto e informe uma quantidade maior que zero.")
+        if not id_produto or quantidade <= 0 or not numero_lote:
+            flash("Selecione um produto, informe o número do lote e uma quantidade maior que zero.")
         else:
             executar(
                 """
                 INSERT INTO tb_entradas (id_produto, id_usuario, quantidade, numero_lote_nf, motivo)
                 VALUES (%s, %s, %s, %s, %s)
                 """,
-                (id_produto, session["id_usuario"], quantidade, numero_lote_nf, motivo),
+                (id_produto, session["id_usuario"], quantidade, numero_lote, motivo),
             )
             executar(
-                "UPDATE tb_produtos SET estoque_atual = estoque_atual + %s WHERE id_produto = %s",
-                (quantidade, id_produto),
+                """
+                INSERT INTO tb_lotes
+                (id_produto, numero_lote, data_validade, quantidade_inicial, quantidade_disponivel)
+                VALUES (%s, %s, %s, %s, %s)
+                """,
+                (id_produto, numero_lote, data_validade, quantidade, quantidade),
             )
-            flash("Entrada registrada e saldo atualizado com sucesso.")
+            executar(
+                """
+                UPDATE tb_produtos
+                SET estoque_atual = estoque_atual + %s,
+                    data_validade = (
+                        SELECT MIN(data_validade)
+                        FROM tb_lotes
+                        WHERE id_produto = %s
+                          AND quantidade_disponivel > 0
+                          AND data_validade IS NOT NULL
+                    )
+                WHERE id_produto = %s
+                """,
+                (quantidade, id_produto, id_produto),
+            )
+            flash(f"Entrada de {quantidade} un. registrada no lote {numero_lote}.")
             return redirect(url_for("entradas"))
 
     produtos_lista = consultar(
@@ -242,6 +283,8 @@ def entradas():
     return render_template("entradas.html", produtos=produtos_lista, historico=historico)
 
 
+# -- saídas com trava RN01 e baixa automática por validade PVPS/FEFO (RN02)
+
 @app.route("/saidas", methods=["GET", "POST"])
 @perfil_requerido("ESTOQUISTA", "GERENTE")
 def saidas():
@@ -257,7 +300,7 @@ def saidas():
         if not id_produto or quantidade <= 0:
             flash("Selecione um produto e informe uma quantidade maior que zero.")
         elif not motivo:
-            flash("Informe o motivo da saída (ex: Venda balcão, consumo interno ou perda).")
+            flash("Informe o motivo da saída.")
         else:
             produto = consultar(
                 "SELECT nome, estoque_atual, unidade_medida FROM tb_produtos WHERE id_produto = %s",
@@ -265,24 +308,72 @@ def saidas():
             )
             if not produto:
                 flash("Produto não encontrado.")
-            elif quantidade > produto[0]["estoque_atual"]:
+            elif produto[0]["estoque_atual"] < quantidade:
                 flash(
-                    f"Bloqueado (RN01): Saldo insuficiente para '{produto[0]['nome']}'. "
+                    f"Bloqueado (RN01): Saldo insuficiente para {produto[0]['nome']}. "
                     f"Disponível: {produto[0]['estoque_atual']} {produto[0]['unidade_medida']}."
                 )
             else:
+                lotes_disponiveis = consultar(
+                    """
+                    SELECT id_lote, numero_lote, data_validade, quantidade_disponivel
+                    FROM tb_lotes
+                    WHERE id_produto = %s AND quantidade_disponivel > 0
+                    ORDER BY
+                        CASE WHEN data_validade IS NULL THEN 1 ELSE 0 END ASC,
+                        data_validade ASC,
+                        id_lote ASC
+                    """,
+                    (id_produto,),
+                )
+
+                restante = quantidade
+                resumo_baixas = []
+
+                for lote in lotes_disponiveis:
+                    if restante <= 0:
+                        break
+                    consumir = min(restante, lote["quantidade_disponivel"])
+                    executar(
+                        "UPDATE tb_lotes SET quantidade_disponivel = quantidade_disponivel - %s WHERE id_lote = %s",
+                        (consumir, lote["id_lote"]),
+                    )
+                    executar(
+                        """
+                        INSERT INTO tb_saidas (id_produto, id_lote, id_usuario, quantidade, motivo)
+                        VALUES (%s, %s, %s, %s, %s)
+                        """,
+                        (id_produto, lote["id_lote"], session["id_usuario"], consumir, motivo),
+                    )
+                    resumo_baixas.append(f"{lote['numero_lote']} (-{consumir})")
+                    restante -= consumir
+
+                if restante > 0:
+                    executar(
+                        """
+                        INSERT INTO tb_saidas (id_produto, id_usuario, quantidade, motivo)
+                        VALUES (%s, %s, %s, %s)
+                        """,
+                        (id_produto, session["id_usuario"], restante, motivo),
+                    )
+
                 executar(
                     """
-                    INSERT INTO tb_saidas (id_produto, id_usuario, quantidade, motivo)
-                    VALUES (%s, %s, %s, %s)
+                    UPDATE tb_produtos
+                    SET estoque_atual = estoque_atual - %s,
+                        data_validade = (
+                            SELECT MIN(data_validade)
+                            FROM tb_lotes
+                            WHERE id_produto = %s
+                              AND quantidade_disponivel > 0
+                              AND data_validade IS NOT NULL
+                        )
+                    WHERE id_produto = %s
                     """,
-                    (id_produto, session["id_usuario"], quantidade, motivo),
+                    (quantidade, id_produto, id_produto),
                 )
-                executar(
-                    "UPDATE tb_produtos SET estoque_atual = estoque_atual - %s WHERE id_produto = %s",
-                    (quantidade, id_produto),
-                )
-                flash("Saída registrada e saldo atualizado com sucesso.")
+                detalhe = ", ".join(resumo_baixas) if resumo_baixas else f"-{quantidade} un."
+                flash(f"Saída registrada por ordem de validade (PVPS): {detalhe}.")
                 return redirect(url_for("saidas"))
 
     produtos_lista = consultar(
@@ -295,12 +386,15 @@ def saidas():
             p.sku,
             p.nome AS produto,
             p.unidade_medida,
+            l.numero_lote,
+            l.data_validade AS validade_lote,
             s.quantidade,
             s.motivo,
             u.nome AS usuario
         FROM tb_saidas s
         JOIN tb_produtos p ON p.id_produto = s.id_produto
         JOIN tb_usuarios u ON u.id_usuario = s.id_usuario
+        LEFT JOIN tb_lotes l ON l.id_lote = s.id_lote
         ORDER BY s.data_hora DESC
         LIMIT 20
         """
@@ -308,7 +402,7 @@ def saidas():
     return render_template("saidas.html", produtos=produtos_lista, historico=historico)
 
 
-# -- reposição e alertas (RF04 e RN02 - PEPS)
+# -- reposição e alertas por lote (RF04 e RN02 - PVPS)
 
 @app.route("/alertas")
 @login_requerido
@@ -331,19 +425,19 @@ def alertas():
     validade_proxima = consultar(
         """
         SELECT
-            sku,
-            nome,
-            categoria,
-            localizacao,
-            unidade_medida,
-            estoque_atual,
-            data_validade,
-            DATEDIFF(data_validade, CURDATE()) AS dias_restantes
-        FROM tb_produtos
-        WHERE data_validade IS NOT NULL
-          AND estoque_atual > 0
-          AND data_validade <= DATE_ADD(CURDATE(), INTERVAL 30 DAY)
-        ORDER BY data_validade ASC
+            p.sku,
+            p.nome,
+            p.unidade_medida,
+            l.numero_lote,
+            l.quantidade_disponivel AS estoque_atual,
+            l.data_validade,
+            DATEDIFF(l.data_validade, CURDATE()) AS dias_restantes
+        FROM tb_lotes l
+        JOIN tb_produtos p ON p.id_produto = l.id_produto
+        WHERE l.data_validade IS NOT NULL
+          AND l.quantidade_disponivel > 0
+          AND l.data_validade <= DATE_ADD(CURDATE(), INTERVAL 30 DAY)
+        ORDER BY l.data_validade ASC
         """
     )
     return render_template(
@@ -380,6 +474,13 @@ def gerencial():
             if not gerente or not check_password_hash(gerente[0]["senha"], senha_confirmacao):
                 flash("Bloqueado (RN03): Senha do gerente incorreta.")
             else:
+                prod = consultar(
+                    "SELECT estoque_atual, data_validade FROM tb_produtos WHERE id_produto = %s",
+                    (id_produto,),
+                )
+                saldo_anterior = prod[0]["estoque_atual"] if prod else 0
+                diferenca = quantidade_contada - saldo_anterior
+
                 executar(
                     """
                     INSERT INTO tb_ajustes_auditoria
@@ -392,6 +493,41 @@ def gerencial():
                     "UPDATE tb_produtos SET estoque_atual = %s WHERE id_produto = %s",
                     (quantidade_contada, id_produto),
                 )
+
+                if quantidade_contada == 0:
+                    executar(
+                        "UPDATE tb_lotes SET quantidade_disponivel = 0 WHERE id_produto = %s",
+                        (id_produto,),
+                    )
+                elif diferenca > 0:
+                    executar(
+                        """
+                        INSERT INTO tb_lotes
+                        (id_produto, numero_lote, data_validade, quantidade_inicial, quantidade_disponivel)
+                        VALUES (%s, %s, %s, %s, %s)
+                        """,
+                        (id_produto, "AJUSTE-GERENCIAL", prod[0]["data_validade"], diferenca, diferenca),
+                    )
+                elif diferenca < 0:
+                    abater = abs(diferenca)
+                    lotes = consultar(
+                        """
+                        SELECT id_lote, quantidade_disponivel FROM tb_lotes
+                        WHERE id_produto = %s AND quantidade_disponivel > 0
+                        ORDER BY CASE WHEN data_validade IS NULL THEN 1 ELSE 0 END ASC, data_validade ASC, id_lote ASC
+                        """,
+                        (id_produto,),
+                    )
+                    for l in lotes:
+                        if abater <= 0:
+                            break
+                        c = min(abater, l["quantidade_disponivel"])
+                        executar(
+                            "UPDATE tb_lotes SET quantidade_disponivel = quantidade_disponivel - %s WHERE id_lote = %s",
+                            (c, l["id_lote"]),
+                        )
+                        abater -= c
+
                 flash("Ajuste gerencial gravado no log de auditoria e saldo atualizado.")
                 return redirect(url_for("gerencial"))
 
